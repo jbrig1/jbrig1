@@ -17,6 +17,9 @@ h3{padding:14px 18px;font-size:24px;background:var(--gold);color:#1a1400;border-
 .row{display:flex;justify-content:space-between;gap:12px;padding:13px 18px}.row+.row{border-top:1px solid var(--line)}
 .row>span{font-weight:600}.row b{font:700 26px 'Barlow Condensed',sans-serif;color:var(--gold);white-space:nowrap}
 small{display:block;font:400 14px Barlow,sans-serif;color:var(--mute)}
+.logo{width:36px;height:36px;object-fit:contain;flex:none}.row{justify-content:flex-start}.row>span{flex:1;min-width:0}
+#games button .logo{width:30px;height:30px;vertical-align:middle;margin-right:6px}
+.match{display:flex;justify-content:center;align-items:center;gap:24px;margin-top:16px;color:var(--mute)}.match .logo{width:84px;height:84px}
 </style></head><body>
 <header><h1>Prop sheet</h1>Two TD scorers plus yards, built for you</header>
 <main>
@@ -32,6 +35,15 @@ const dec=a=>a>0?1+a/100:1+100/-a, imp=a=>1/dec(a), fmt=a=>a>0?'+'+a:a;
 const am=d=>d>=2?Math.round((d-1)*100):Math.round(-100/(d-1));
 const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const med=a=>{a.sort((x,y)=>x-y);const m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2};
+const AB=Object.fromEntries('Arizona Cardinals:ari,Atlanta Falcons:atl,Baltimore Ravens:bal,Buffalo Bills:buf,Carolina Panthers:car,Chicago Bears:chi,Cincinnati Bengals:cin,Cleveland Browns:cle,Dallas Cowboys:dal,Denver Broncos:den,Detroit Lions:det,Green Bay Packers:gb,Houston Texans:hou,Indianapolis Colts:ind,Jacksonville Jaguars:jax,Kansas City Chiefs:kc,Las Vegas Raiders:lv,Los Angeles Chargers:lac,Los Angeles Rams:lar,Miami Dolphins:mia,Minnesota Vikings:min,New England Patriots:ne,New Orleans Saints:no,New York Giants:nyg,New York Jets:nyj,Philadelphia Eagles:phi,Pittsburgh Steelers:pit,San Francisco 49ers:sf,Seattle Seahawks:sea,Tampa Bay Buccaneers:tb,Tennessee Titans:ten,Washington Commanders:wsh'.split(',').map(x=>x.split(':')));
+const logo=t=>t?`<img class="logo" src="https://a.espncdn.com/i/teamlogos/nfl/500/${t}.png" alt="" onerror="this.remove()">`:'';
+let playerTeam={};
+async function loadTeams(names){
+  playerTeam={};
+  await Promise.all(names.map(async n=>{const t=AB[n];if(!t)return;
+    try{const r=await(await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${t}/roster`)).json();
+      r.athletes.flatMap(g=>g.items).forEach(a=>playerTeam[norm(a.displayName)]=t)}catch{}}));
+}
 const label={player_anytime_td:'anytime TD',player_reception_yds_alternate:'receiving yards',player_rush_yds_alternate:'rushing yards',player_rush_reception_yds_alternate:'rush + rec yards',player_receptions_alternate:'receptions'};
 const isTD=l=>l.m==='player_anytime_td';
 async function get(q=''){const r=await fetch('/api/odds'+q),j=await r.json();if(!r.ok)throw Error(j.error);return j}
@@ -80,12 +92,12 @@ function form(l){
   const list=a=>a.map(g=>val(g,l.m)).join(', ');
   return`Hit ${l.hits} of last ${l.n} (${list(l.s.last)})`+(l.s.vs.length?`. Vs ${esc(l.s.opp)}: ${list(l.s.vs)}`:'')+(l.s.status?`. ${esc(l.s.status)}`:'');
 }
-const row=l=>`<div class="row"><span>${esc(l.p)}<small>${l.pt!=null?Math.ceil(l.pt)+'+ ':''}${label[l.m]}</small><small>${form(l)}</small></span><b>${fmt(l.price)}</b></div>`;
+const row=l=>`<div class="row">${logo(playerTeam[norm(l.p)])}<span>${esc(l.p)}<small>${l.pt!=null?Math.ceil(l.pt)+'+ ':''}${label[l.m]}</small><small>${form(l)}</small></span><b>${fmt(l.price)}</b></div>`;
 function render(){
   if(!data)return;
   const legs=analyze($('book').value).map(rate).filter(l=>!/^(out|doubtful|injured reserve)/i.test(l.s?.status||''));
   const html=TIERS.map(t=>{const s=build(legs,t);return s.length?`<h2>${t[0]}</h2><div class="rail">`+s.map(x=>`<div class="slip"><h3>${x.length} legs, about ${fmt(am(x.reduce((v,l)=>v*dec(l.price),1)))}</h3>${x.map(row).join('')}</div>`).join('')+'</div>':''}).join('');
-  $('slips').innerHTML=html;
+  $('slips').innerHTML=html&&`<div class="match">${logo(AB[data.away_team])}<span>at</span>${logo(AB[data.home_team])}</div>`+html;
   $('msg').textContent=html?'Swipe each row for more. Multiplied odds are a guide; the same-game price will differ.':'Not enough props posted yet for this book.';
 }
 let current;
@@ -96,12 +108,13 @@ async function open_(id){
     if(current!==id)return;data=j;
     const names=[...new Set(analyze($('book').value).sort((a,b)=>(b.ev??-1)-(a.ev??-1)).map(l=>l.p))].slice(0,30);
     const s=await fetch('/api/stats?'+new URLSearchParams({away:j.away_team,home:j.home_team,names:names.join('|')})).then(r=>r.ok?r.json():{}).catch(()=>({}));
+    await loadTeams([j.away_team,j.home_team]);
     if(current===id){data=j;stats=s;render();$('msg').scrollIntoView()}}catch(x){$('msg').textContent=x.message}
 }
 $('book').onchange=render;
 $('games').onclick=e=>{const b=e.target.closest('button');if(b)open_(b.dataset.id)};
 get().then(ev=>{
-  $('games').innerHTML=ev.filter(e=>{const t=new Date(e.commence_time)-Date.now();return t>0&&t<7*864e5}).map(e=>`<button data-id="${esc(e.id)}">${esc(e.away_team)} at ${esc(e.home_team)}<small>${new Date(e.commence_time).toLocaleString([],{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></button>`).join('');
+  $('games').innerHTML=ev.filter(e=>{const t=new Date(e.commence_time)-Date.now();return t>0&&t<7*864e5}).map(e=>`<button data-id="${esc(e.id)}">${logo(AB[e.away_team])}${esc(e.away_team)} at ${logo(AB[e.home_team])}${esc(e.home_team)}<small>${new Date(e.commence_time).toLocaleString([],{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></button>`).join('');
   $('msg').textContent='Tap a game.';
 }).catch(x=>$('msg').textContent=x.message);
 </script></body></html>
