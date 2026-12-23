@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prop sheet</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--turf:#1f4d36;--chalk:#f3f6f1;--card:#fff;--ink:#14231b;--flag:#ffd23f}
+*{box-sizing:border-box}body{margin:0;background:var(--chalk);color:var(--ink);font:16px Barlow,sans-serif}
+header{background:repeating-linear-gradient(90deg,var(--turf) 0 58px,#fff5 58px 60px);color:#fff;padding:28px 16px}
+h1,h2{font-family:'Barlow Condensed',sans-serif;margin:0}h1{font-size:44px}
+main{max-width:640px;margin:auto;padding:16px}h2{margin:24px 0 8px;font-size:26px}
+select,input{font:inherit;padding:10px;border:2px solid var(--turf);border-radius:6px;background:#fff;color:var(--ink);width:100%;margin-bottom:8px}
+.row{display:flex;justify-content:space-between;gap:12px;background:var(--card);padding:12px;border-bottom:1px solid #d5ded6}
+.row b{white-space:nowrap;text-align:right}.good{background:var(--flag);padding:0 4px}small{display:block;color:#4d6156;font-weight:400}
+#games button{display:block;width:100%;text-align:left;font:600 17px Barlow,sans-serif;padding:12px;margin-bottom:6px;background:#fff;color:var(--ink);border:2px solid #d5ded6;border-radius:6px}#games button[aria-pressed=true]{border-color:var(--turf);background:var(--flag)}
+.rail{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}.slip{flex:0 0 88%;scroll-snap-align:start}h3{margin:0;padding:10px 12px;background:var(--turf);color:#fff;font:700 20px Barlow Condensed,sans-serif}
+</style></head><body>
+<header><h1>Prop sheet</h1>Two TD scorers plus yards, built for you</header>
+<main>
+<select id="book" aria-label="Sportsbook"><option value="draftkings">DraftKings</option><option value="fanatics">Fanatics</option></select>
+<div id="games"></div>
+<p id="msg">Loading games…</p>
+<div id="slips"></div>
+<p><small>Estimates, not advice. “Beats other books” is a price comparison and can be wrong, especially on injury news. 21+. Gambling problem? Call or text 1-800-GAMBLER.</small></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);let data,slipP=0;
+const dec=a=>a>0?1+a/100:1+100/-a, imp=a=>1/dec(a), fmt=a=>a>0?'+'+a:a;
+const am=d=>d>=2?Math.round((d-1)*100):Math.round(-100/(d-1));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const med=a=>{a.sort((x,y)=>x-y);const m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2};
+const label={player_anytime_td:'anytime TD',player_reception_yds_alternate:'receiving yards',player_rush_yds_alternate:'rushing yards',player_rush_reception_yds_alternate:'rush + rec yards',player_receptions_alternate:'receptions'};
+const isTD=l=>l.m==='player_anytime_td';
+async function get(q=''){const r=await fetch('/api/odds'+q),j=await r.json();if(!r.ok)throw Error(j.error);return j}
+
+function analyze(mine){
+  const all={};
+  for(const b of data.bookmakers||[])for(const m of b.markets)for(const o of m.outcomes){
+    if(!label[m.key]||o.name==='No'||o.name==='Under')continue;
+    const k=[m.key,o.description,o.point??''].join('|');
+    (all[k]??={m:m.key,p:o.description,pt:o.point,books:{}}).books[b.key]=o.price;
+  }
+  return Object.values(all).flatMap(x=>{
+    const price=x.books[mine];if(price==null)return[];
+    // one-sided prices: assume a margin of 10% on TDs, 7% on yards
+    const fair=Object.entries(x.books).filter(([b])=>b!==mine).map(([,a])=>imp(a)/(isTD(x)?1.10:1.07));
+    return[{...x,price,ev:fair.length?med(fair)*dec(price)-1:null}];
+  });
+}
+let stats={},teams={};
+const norm=s=>s.toLowerCase().replace(/\b(jr|sr|ii|iii|iv)\b/g,'').replace(/[^a-z]/g,'');
+const val=(g,m)=>isTD({m})?g.receivingTouchdowns+g.rushingTouchdowns:m.includes('rush_reception')?g.rushingYards+g.receivingYards:m.includes('rush')?g.rushingYards:m.includes('receptions')?g.receptions:g.receivingYards;
+const hit=(g,l)=>val(g,l.m)>=(isTD(l)?1:Math.ceil(l.pt));
+function rate(l){
+  const s=stats[norm(l.p)],n=s?.last.length||0,base=imp(l.price)/(isTD(l)?1.10:1.07);
+  // blend recent hit rate with the price so five games cannot dominate
+  const hits=n?s.last.filter(g=>hit(g,l)).length:0, form=n?(hits+5*base)/(n+5)*dec(l.price)-1:-.15;
+  return{...l,s,hits,n,score:l.ev==null?form:(form+l.ev)/2};
+}
+function build(legs,[,tdMin,tdMax,yMin,yMax,yCount]){
+  const best=(a,b)=>b.score-a.score, seen=new Set();
+  const tds=legs.filter(l=>isTD(l)&&l.price>=tdMin&&l.price<=tdMax).sort(best).slice(0,8);
+  const yards=legs.filter(l=>!isTD(l)&&l.price>=yMin&&l.price<=yMax).sort(best).filter(l=>!seen.has(l.p)&&seen.add(l.p));
+  const used={},out=[],free=l=>(used[l.p]||0)<2;
+  for(const pair of tds.flatMap((a,i)=>tds.slice(i+1).map(b=>[a,b])).sort((x,y)=>y[0].score+y[1].score-x[0].score-x[1].score)){
+    if(out.length===3)break;
+    const add=yards.filter(y=>free(y)&&!pair.some(t=>t.p===y.p)).slice(0,yCount);
+    if(!pair.every(free)||add.length<yCount)continue;
+    const slip=[...pair,...add];slip.forEach(l=>used[l.p]=(used[l.p]||0)+1);out.push(slip);
+  }
+  return out;
+}
+// name, TD odds range, yards odds range, number of yards legs
+const TIERS=[['Shorter shots',120,250,-160,120,1],['Bigger payouts',140,400,-130,160,2],['Long shots',250,900,100,300,2]];
+function form(l){
+  if(!l.n)return'No ESPN stats found';
+  const list=a=>a.map(g=>val(g,l.m)).join(', ');
+  return`Hit ${l.hits} of last ${l.n} (${list(l.s.last)})`+(l.s.vs.length?`. Vs ${esc(l.s.opp)}: ${list(l.s.vs)}`:'')+(l.s.status?`. ${esc(l.s.status)}`:'');
+}
+const row=l=>`<div class="row"><span>${esc(l.p)}<small>${l.pt!=null?Math.ceil(l.pt)+'+ ':''}${label[l.m]}</small><small>${form(l)}</small></span><b>${fmt(l.price)}</b></div>`;
+function render(){
+  if(!data)return;
+  const legs=analyze($('book').value).map(rate).filter(l=>!/^(out|doubtful|injured reserve)/i.test(l.s?.status||''));
+  const html=TIERS.map(t=>{const s=build(legs,t);return s.length?`<h2>${t[0]}</h2><div class="rail">`+s.map(x=>`<div class="slip"><h3>${x.length} legs, about ${fmt(am(x.reduce((v,l)=>v*dec(l.price),1)))}</h3>${x.map(row).join('')}</div>`).join('')+'</div>':''}).join('');
+  $('slips').innerHTML=html;
+  $('msg').textContent=html?'Swipe each row for more. Multiplied odds are a guide; the same-game price will differ.':'Not enough props posted yet for this book.';
+}
+let current;
+async function open_(id){
+  current=id;data=null;$('slips').innerHTML='';$('msg').textContent='Building parlays…';
+  document.querySelectorAll('#games button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
+  try{const j=await get('?event='+id);
+    if(current!==id)return;data=j;
+    const names=[...new Set(analyze($('book').value).sort((a,b)=>(b.ev??-1)-(a.ev??-1)).map(l=>l.p))].slice(0,30);
+    const s=await fetch('/api/stats?'+new URLSearchParams({away:j.away_team,home:j.home_team,names:names.join('|')})).then(r=>r.ok?r.json():{}).catch(()=>({}));
+    if(current===id){data=j;stats=s;render();$('msg').scrollIntoView()}}catch(x){$('msg').textContent=x.message}
+}
+$('book').onchange=render;
+$('games').onclick=e=>{const b=e.target.closest('button');if(b)open_(b.dataset.id)};
+get().then(ev=>{
+  $('games').innerHTML=ev.filter(e=>{const t=new Date(e.commence_time)-Date.now();return t>0&&t<7*864e5}).map(e=>`<button data-id="${esc(e.id)}">${esc(e.away_team)} at ${esc(e.home_team)}<small>${new Date(e.commence_time).toLocaleString([],{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></button>`).join('');
+  $('msg').textContent='Tap a game.';
+}).catch(x=>$('msg').textContent=x.message);
+</script></body></html>
